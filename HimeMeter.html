@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-HK"><head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-P1eMz6Gtq+htW+XKkA7aXjirs4o5w5O/g4IBhx8wyv4='; style-src 'unsafe-inline'; connect-src 'self' https://raw.githubusercontent.com/himeworkshop/HimeMeter/snapshots/usage.bin; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tvBFyft/n/nl7vxI+cZ37SiKLxPseYFtO9lWYqXDUfM='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com/repos/himeworkshop/HimeMeter/contents/usage.bin https://raw.githubusercontent.com/himeworkshop/HimeMeter/snapshots/usage.bin; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="robots" content="noindex,nofollow">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f6f6fa">
@@ -128,7 +128,7 @@ dialog{border:none;color:inherit;padding:24px;border-radius:22px;max-width:min(4
    <div id="models"></div>
   </section>
  </div>
- <footer class="between"><span id="foot"></span><span id="syncNote" class="mob"></span><button id="detailBtn" class="linkbtn">估算方式及私隱 <span data-icon="info"></span></button></footer>
+ <footer class="between"><span id="foot"></span><span id="syncNote"></span><button id="detailBtn" class="linkbtn">估算方式及私隱 <span data-icon="info"></span></button></footer>
 </main>
 </div>
 <dialog id="prefs"><div class="between"><h2>統計及私隱</h2><button aria-label="關閉" class="circle" data-icon="close" data-close></button></div>
@@ -184,6 +184,7 @@ const stamp=x=>new Date(x+zone).toISOString().slice(0,16).replace('T',' ');
 const colors=['#8171da','#ed749f','#f3b65e'],labels=['一般輸入','快取輸入','輸出'];
 const key=i=>'<span class="key"><i class="dot" style="background:'+colors[i]+'"></i>'+labels[i]+'</span>';
 let mode=2,metric=0,anchor=null,data=null,offline=false,busy=false,active=null,noticeTimer,nextScan;
+let checkedAt=0, cached=false;
 function tip(msg){$('toast').textContent=msg;$('toast').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('toast').hidden=true,3500)}
 function valid(d){
  if(!d||d.sample||d.format!=='hime-meter-v2'||!Array.isArray(d.rows)||d.rows.length>450000||!Number.isSafeInteger(d.updated)||d.updated<946684800000||d.updated>4102444800000)throw Error('不是有效快照');
@@ -250,13 +251,15 @@ function render(){
  $('prev').disabled=!data||start<=first();$('next').disabled=!data||end>now;$('date').disabled=!data;
  select('modes',mode);select('metric',metric);
  const old=Date.now()-data.updated>20*60000;
- const state=offline?'連線中斷':old?'上次快照':'已同步';
- $('status').className='status '+(offline||old?'off':'live');
+ const state=offline?'連線中斷':cached?'快取快照':old?'上次快照':'已同步';
+ $('status').className='status '+(offline||cached||old?'off':'live');
  $('status').innerHTML='<span class="pulse"></span><b>'+state+'</b><time> · '+stamp(data.updated).slice(old?5:11)+'</time>';
- $('syncNote').textContent='統計截至 '+stamp(data.updated);
+ $('syncNote').textContent='統計截至 '+stamp(data.updated).slice(5)+' · 上次查詢 '+stamp(checkedAt).slice(11);
  const a=active=aggregate(at),[i,c,o]=a.v,priced=a.n>a.miss;
  let notes=[];
- if(offline||old)notes.push((offline?'無法更新，':'')+'顯示 '+stamp(data.updated)+' 的快照。電腦開機並有新用量時才會同步。');
+ if(offline)notes.push('連線失敗，顯示 '+stamp(data.updated)+' 的快照。');
+ else if(cached)notes.push('正在使用 GitHub 快取，統計截至 '+stamp(data.updated)+'，更新可能延遲。');
+ else if(old)notes.push(stamp(checkedAt).slice(11)+' 已查詢 GitHub，最新統計截至 '+stamp(data.updated)+'。電腦每 10 分鐘檢查一次，用量沒變時會保留上次的時間。');
  if(!data.rows.length)notes.push('未找到 Token 記錄。請確認使用 Codex 的 Windows 帳戶和 CODEX_HOME。');
  else if(!a.n)notes.push('所選時段沒有用量記錄。');
  if(a.miss)notes.push(num(a.miss)+' 個 Token 未計價。'+(priced?'金額只涵蓋有單價的型號。':''));
@@ -347,7 +350,7 @@ $('save').onclick=()=>{if(data)saveFile(new Blob([JSON.stringify(data)],{type:'a
 function updateInfo(){
  const row=(x,y)=>'<div class="between"><span>'+x+'</span><b>'+y+'</b></div>';
  $('summary').innerHTML=data?row(data.sample?'示範時間':'統計截至',stamp(data.updated))+row('工作階段',num(data.files))+row('略過重複檔案',num(data.duplicates))+row('推算事件',num(data.estimated))+row('未讀取檔案或事件',num(data.bad)):'尚未取得資料';
- $('source').textContent='電腦每 5 分鐘統計本機 Codex 記錄。網頁讀取已加密的每小時、每型號用量。記錄缺漏或推算可能令費用有偏差。';
+ $('source').textContent='上次成功查詢 GitHub 的時間是 '+stamp(checkedAt)+'。電腦每 5 分鐘統計本機 Codex 記錄，每 10 分鐘檢查是否需要上傳。網頁每 5 分鐘查詢加密快照。按「更新」可立即查詢 GitHub，無法啟動電腦掃描。';
  $('privacy').textContent='解密後的統計只在此分頁使用。下載的 CSV 和 JSON 是明文，請妥善保管。鎖定後需重新貼上金鑰。';
 }
 $('info').onclick=$('detailBtn').onclick=()=>{updateInfo();$('prefs').showModal()};
@@ -371,7 +374,8 @@ window.addEventListener('resize',fit);
 
 // Only the encrypted object can be fetched. The local test server uses a disposable fixture.
 const local = ['127.0.0.1','localhost'].includes(location.hostname);
-const source = local ? 'usage.bin' : 'https://raw.githubusercontent.com/himeworkshop/HimeMeter/snapshots/usage.bin';
+const contents = 'https://api.github.com/repos/himeworkshop/HimeMeter/contents/usage.bin?ref=snapshots';
+const mirror = 'https://raw.githubusercontent.com/himeworkshop/HimeMeter/snapshots/usage.bin';
 const header = new TextEncoder().encode('HimeMeter/1');
 let accessKey = null, locked = false;
 
@@ -383,15 +387,20 @@ async function readKey(text){
 
 async function savedKey(){}
 async function download(k,force){
- const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),20000);
- let bytes;
+ // A branch URL on the raw CDN can serve an older commit from another region.
+ // Prefer the Contents API and keep a labelled fallback for API limits or outages.
+ const version=force?Date.now():Math.floor(Date.now()/60000);
+ let bytes, fromCache=false;
  try{
-  const url=source+(force?'?v='+Math.floor(Date.now()/60000):'');
-  const result=await fetch(url,{signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
-  if(!result.ok)throw Error();
-  bytes=new Uint8Array(await result.arrayBuffer());
+  if(local)bytes=await fetchBytes('usage.bin');
+  else{
+   try{bytes=await fetchBytes(contents+'&v='+version, true)}
+   catch{
+    fromCache=true;
+    bytes=await fetchBytes(mirror+'?v='+version);
+   }
+  }
  }catch{throw Error('暫時無法下載加密統計，請檢查連線後重試。')}
- finally{clearTimeout(timer)}
  if(bytes.length<44||bytes.length>32*1024*1024||!header.every((v,i)=>bytes[i]===v))throw Error('快照格式有誤，請稍後再試。');
  const n=header.length;
  let plain;
@@ -402,7 +411,25 @@ async function download(k,force){
  const length=new DataView(plain.buffer).getUint32(0);
  if(length<1||length>plain.length-4)throw Error('無法讀取快照。');
  const stream=new Blob([plain.subarray(4,4+length)]).stream().pipeThrough(new DecompressionStream('gzip'));
- return new Response(stream).json();
+ return {snapshot:await new Response(stream).json(),fromCache};
+}
+
+async function fetchBytes(url,api=false){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+ try{
+  const headers=api?{Accept:'application/vnd.github.raw+json'}:{};
+  const response=await fetch(url,{headers,signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
+  if(!response.ok)throw Error();
+  return new Uint8Array(await response.arrayBuffer());
+ }finally{clearTimeout(timer)}
+}
+
+function applySnapshot({snapshot,fromCache}){
+ const older=data&&snapshot.updated<data.updated;
+ if(!data||snapshot.updated>data.updated)setData(snapshot);
+ checkedAt=Date.now();
+ cached=fromCache||Boolean(older);
+ offline=false;
 }
 
 function poll(){
@@ -417,8 +444,7 @@ async function unlock(k,remember){
  $('unlockGo').disabled=true;
  $('unlockGo').textContent='正在解鎖…';
  try{
-  const result=await download(k,true);
-  setData(result);
+  applySnapshot(await download(k,true));
   accessKey=k;
   $('secret').value='';
   $('gate').hidden=true;
@@ -444,13 +470,13 @@ async function sync(force=false){
  try{
   const result=await download(accessKey,force);
   if(locked)return;
-  if(result.updated>data.updated)setData(result);
-  offline=false;
-  if(force)tip('統計截至 '+stamp(data.updated)+'（香港時間）');
+  applySnapshot(result);
+  if(force)tip('查詢 '+stamp(checkedAt).slice(11)+' · 統計截至 '+stamp(data.updated).slice(5)+'（香港時間）');
  }catch(e){offline=true;if(force)tip(e.message)}
  finally{
   busy=false;
   $('sync').classList.remove('rotate');
+  if($('prefs').open)updateInfo();
   if(!locked){render();poll()}
  }
 }
@@ -476,7 +502,12 @@ $('art').innerHTML=$('waves').innerHTML.replaceAll('wave','gatewave');
 $('clear').onclick=$('lock').onclick=lock;
 $('sync').onclick=()=>sync(true);
 window.addEventListener('online',()=>sync());
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden&&accessKey){
+  if(offline||Date.now()-checkedAt>=60000)sync();
+  else poll();
+ }
+});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 $('unlock').onsubmit=async e=>{
  e.preventDefault();
