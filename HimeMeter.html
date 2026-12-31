@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-HK"><head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tvBFyft/n/nl7vxI+cZ37SiKLxPseYFtO9lWYqXDUfM='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com/repos/himeworkshop/HimeMeter/contents/usage.bin https://raw.githubusercontent.com/himeworkshop/HimeMeter/snapshots/usage.bin; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-2yeajW+QbmuWglyScCbkiEL/XeijKGAytd9mew4Msks='; style-src 'unsafe-inline'; connect-src 'self' https://api.github.com/repos/himeworkshop/HimeMeter/contents/usage.bin https://raw.githubusercontent.com/himeworkshop/HimeMeter/snapshots/usage.bin; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="robots" content="noindex,nofollow">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#f6f6fa">
@@ -250,7 +250,7 @@ function render(){
  $('date').innerHTML=icon('calendar')+periodName(start,end);
  $('prev').disabled=!data||start<=first();$('next').disabled=!data||end>now;$('date').disabled=!data;
  select('modes',mode);select('metric',metric);
- const old=Date.now()-data.updated>20*60000;
+ const old=Date.now()-data.updated>2*60000;
  const state=offline?'連線中斷':cached?'快取快照':old?'上次快照':'已同步';
  $('status').className='status '+(offline||cached||old?'off':'live');
  $('status').innerHTML='<span class="pulse"></span><b>'+state+'</b><time> · '+stamp(data.updated).slice(old?5:11)+'</time>';
@@ -259,7 +259,7 @@ function render(){
  let notes=[];
  if(offline)notes.push('連線失敗，顯示 '+stamp(data.updated)+' 的快照。');
  else if(cached)notes.push('正在使用 GitHub 快取，統計截至 '+stamp(data.updated)+'，更新可能延遲。');
- else if(old)notes.push(stamp(checkedAt).slice(11)+' 已查詢 GitHub，最新統計截至 '+stamp(data.updated)+'。電腦每 10 分鐘檢查一次，用量沒變時會保留上次的時間。');
+ else if(old)notes.push(stamp(checkedAt).slice(11)+' 已查詢 GitHub，最新統計截至 '+stamp(data.updated)+'。電腦每分鐘檢查一次，用量沒變時會保留上次的時間。');
  if(!data.rows.length)notes.push('未找到 Token 記錄。請確認使用 Codex 的 Windows 帳戶和 CODEX_HOME。');
  else if(!a.n)notes.push('所選時段沒有用量記錄。');
  if(a.miss)notes.push(num(a.miss)+' 個 Token 未計價。'+(priced?'金額只涵蓋有單價的型號。':''));
@@ -350,7 +350,7 @@ $('save').onclick=()=>{if(data)saveFile(new Blob([JSON.stringify(data)],{type:'a
 function updateInfo(){
  const row=(x,y)=>'<div class="between"><span>'+x+'</span><b>'+y+'</b></div>';
  $('summary').innerHTML=data?row(data.sample?'示範時間':'統計截至',stamp(data.updated))+row('工作階段',num(data.files))+row('略過重複檔案',num(data.duplicates))+row('推算事件',num(data.estimated))+row('未讀取檔案或事件',num(data.bad)):'尚未取得資料';
- $('source').textContent='上次成功查詢 GitHub 的時間是 '+stamp(checkedAt)+'。電腦每 5 分鐘統計本機 Codex 記錄，每 10 分鐘檢查是否需要上傳。網頁每 5 分鐘查詢加密快照。按「更新」可立即查詢 GitHub，無法啟動電腦掃描。';
+ $('source').textContent='上次成功查詢 GitHub 的時間是 '+stamp(checkedAt)+'。電腦每分鐘掃描本機 Codex 記錄，統計有變化或香港日期更替時才上傳。網頁在前景每分鐘查詢一次。按「更新」可立即查詢 GitHub，無法啟動電腦掃描。';
  $('privacy').textContent='解密後的統計只在此分頁使用。下載的 CSV 和 JSON 是明文，請妥善保管。鎖定後需重新貼上金鑰。';
 }
 $('info').onclick=$('detailBtn').onclick=()=>{updateInfo();$('prefs').showModal()};
@@ -378,6 +378,7 @@ const contents = 'https://api.github.com/repos/himeworkshop/HimeMeter/contents/u
 const mirror = 'https://raw.githubusercontent.com/himeworkshop/HimeMeter/snapshots/usage.bin';
 const header = new TextEncoder().encode('HimeMeter/1');
 let accessKey = null, locked = false;
+let apiRetryAt = 0;
 
 async function readKey(text){
  if(!/^[A-Za-z0-9_-]{43}$/.test(text))throw Error('請貼上完整的 43 字元解鎖金鑰。');
@@ -415,10 +416,20 @@ async function download(k,force){
 }
 
 async function fetchBytes(url,api=false){
+ if(api&&Date.now()<apiRetryAt)throw Error();
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
  try{
   const headers=api?{Accept:'application/vnd.github.raw+json'}:{};
   const response=await fetch(url,{headers,signal:controller.signal,cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
+  if(api){
+   const exhausted=response.headers.get('x-ratelimit-remaining')==='0';
+   if(exhausted||response.status===403||response.status===429){
+    const reset=exhausted?Number(response.headers.get('x-ratelimit-reset'))*1000:0;
+    const seconds=Number(response.headers.get('retry-after'));
+    const now=Date.now();
+    apiRetryAt=Math.max(reset>now?reset:now+60000,seconds>0?now+seconds*1000:0);
+   }
+  }
   if(!response.ok)throw Error();
   return new Uint8Array(await response.arrayBuffer());
  }finally{clearTimeout(timer)}
@@ -434,7 +445,9 @@ function applySnapshot({snapshot,fromCache}){
 
 function poll(){
  clearTimeout(nextScan);
- if(accessKey&&!locked)nextScan=setTimeout(()=>{if(!document.hidden)sync()},300000);
+ // Leave time for the scan at :00 and encrypted upload starting at :05.
+ const delay=60000-((Date.now()+30000)%60000);
+ if(accessKey&&!locked&&!document.hidden)nextScan=setTimeout(()=>{if(!document.hidden)sync()},delay);
 }
 
 async function unlock(k,remember){
@@ -504,7 +517,8 @@ $('sync').onclick=()=>sync(true);
 window.addEventListener('online',()=>sync());
 document.addEventListener('visibilitychange',()=>{
  if(!document.hidden&&accessKey){
-  if(offline||Date.now()-checkedAt>=60000)sync();
+  const lastPoll=Math.floor((Date.now()-30000)/60000)*60000+30000;
+  if(offline||checkedAt<lastPoll)sync();
   else poll();
  }
 });
